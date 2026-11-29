@@ -1,8 +1,22 @@
-name: Crawl Keywords Per Niche
+import json
+import os
+import random
+import re
+import string
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import deque
+
+WORKFLOW_YML_PATH = ".github/workflows/cari1_niche.yml"
+
+WORKFLOW_YML_CONTENT = """name: Crawl Keywords Per Niche (cari1)
 
 on:
   schedule:
-    - cron: "0 */6 * * *" # Jalan otomatis tiap 6 jam (UTC)
+    - cron: "0 */6 * * *"
   workflow_dispatch:
     inputs:
       target_per_niche:
@@ -41,7 +55,7 @@ jobs:
           TARGET_PER_NICHE: ${{ github.event.inputs.target_per_niche || '10000' }}
           HL: ${{ github.event.inputs.hl || 'en' }}
           GL: ${{ github.event.inputs.gl || 'US' }}
-        run: python cari.py
+        run: python cari1.py
 
       - name: Commit and push updated niche files
         run: |
@@ -54,3 +68,236 @@ jobs:
             git commit -m "chore: update niche keyword files [skip ci]"
             git push
           fi
+"""
+
+USER_AGENTS = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0",
+]
+
+PREFIX_MODIFIERS = [
+    "how to", "what is", "why", "best", "top", "free", "buy",
+    "cheap", "new", "online", "tutorial", "guide", "tips",
+]
+
+SUFFIX_MODIFIERS = [
+    "for", "with", "without", "vs", "near me", "in", "on", "to",
+    "price", "review", "example", "list", "meaning", "benefits",
+    "types", "2026", "free", "online", "download", "app",
+]
+
+
+def write_workflow_yml(path: str = WORKFLOW_YML_PATH) -> None:
+    """Membuat atau memperbarui file workflow GitHub Actions."""
+    folder = os.path.dirname(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(WORKFLOW_YML_CONTENT.lstrip())
+    print(f"[OK] Workflow YAML tersimpan di: {path}")
+
+
+def sanitize_filename_part(text: str) -> str:
+    """Membersihkan nama niche agar aman dipakai sebagai nama file."""
+    slug = re.sub(r"[^a-z0-9]+", "_", text.strip().lower()).strip("_")
+    return slug or "niche"
+
+
+def get_google_suggestions(seed: str, hl: str = "en", gl: str = "US") -> list[str]:
+    """Mengambil saran keyword terkait dari Google Autocomplete."""
+    query = urllib.parse.quote(seed)
+    url = f"https://suggestqueries.google.com/complete/search?client=firefox&hl={hl}&gl={gl}&q={query}"
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": random.choice(USER_AGENTS)},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        suggestions = data[1] if isinstance(data, list) and len(data) > 1 else []
+        return [s.strip().lower() for s in suggestions if isinstance(s, str) and s.strip()]
+    except urllib.error.HTTPError as e:
+        if e.code == 429:
+            print("[!] Rate limit (429) terdeteksi. Menunggu 30 detik...")
+            time.sleep(30)
+        return []
+    except Exception:
+        return []
+
+
+def load_seeds_from_txt(filepath: str) -> list[str]:
+    """Membaca seed keyword dari file .txt (satu keyword/niche per baris)."""
+    if not os.path.exists(filepath):
+        return []
+    seeds = []
+    with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            clean = line.strip()
+            if clean and not clean.startswith("#"):
+                seeds.append(clean.lower())
+    return list(dict.fromkeys(seeds))
+
+
+def load_existing_keywords(filepath: str) -> set[str]:
+    """Membaca keyword yang sudah ada di file output .txt agar tidak duplikat."""
+    if not os.path.exists(filepath):
+        return set()
+    existing = set()
+    with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            clean = line.strip().lower()
+            if clean:
+                existing.add(clean)
+    return existing
+
+
+def save_keywords(filepath: str, keywords: set[str]) -> None:
+    """Menyimpan seluruh keyword unik ke file .txt secara terurut."""
+    folder = os.path.dirname(filepath)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    with open(filepath, "w", encoding="utf-8") as f:
+        for kw in sorted(keywords):
+            f.write(kw + "\n")
+
+
+def build_queries_for_term(term: str, deep: bool = False) -> list[str]:
+    """Membuat variasi query dari satu istilah untuk dipancing ke Autocomplete."""
+    queries = [term]
+
+    # Suffix a-z dan 0-9
+    for ch in string.ascii_lowercase + string.digits:
+        queries.append(f"{term} {ch}")
+
+    # Prefix a-z
+    for ch in string.ascii_lowercase:
+        queries.append(f"{ch} {term}")
+
+    # Modifier kata umum
+    for mod in SUFFIX_MODIFIERS:
+        queries.append(f"{term} {mod}")
+    for mod in PREFIX_MODIFIERS:
+        queries.append(f"{mod} {term}")
+
+    # Ekspansi dua huruf (aa - zz) khusus untuk seed utama
+    if deep:
+        for c1 in string.ascii_lowercase:
+            for c2 in string.ascii_lowercase:
+                queries.append(f"{term} {c1}{c2}")
+
+        for ch in string.ascii_lowercase:
+            for mod in PREFIX_MODIFIERS[:8]:
+                queries.append(f"{mod} {term} {ch}")
+
+    return list(dict.fromkeys(queries))
+
+
+def crawl_single_niche(
+    niche_seed: str,
+    output_file: str,
+    target_total: int = 10000,
+    hl: str = "en",
+    gl: str = "US",
+    delay: float = 0.35,
+    max_empty_queries: int = 600,
+) -> set[str]:
+    """Mengambil saran keyword khusus untuk satu niche hingga target atau antrean habis."""
+    found = load_existing_keywords(output_file)
+    found.add(niche_seed)
+
+    queue = deque([(niche_seed, True)])  # (term, is_root_seed)
+    queried_phrases = set()
+    req_count = 0
+    consecutive_no_new = 0
+
+    while queue and len(found) < target_total:
+        current_term, is_root = queue.popleft()
+        candidate_queries = build_queries_for_term(current_term, deep=is_root)
+
+        for q in candidate_queries:
+            if len(found) >= target_total:
+                break
+            if q in queried_phrases:
+                continue
+            queried_phrases.add(q)
+
+            suggestions = get_google_suggestions(q, hl=hl, gl=gl)
+            req_count += 1
+            new_added = 0
+
+            for sug in suggestions:
+                if niche_seed not in sug:
+                    continue
+                if sug not in found:
+                    found.add(sug)
+                    new_added += 1
+                    if len(sug.split()) <= 5 and len(queue) < 5000:
+                        queue.append((sug, False))
+
+            if new_added == 0:
+                consecutive_no_new += 1
+            else:
+                consecutive_no_new = 0
+
+            if req_count % 25 == 0:
+                print(
+                    f"[{niche_seed}] [Req: {req_count}] Keyword: {len(found)}/{target_total} "
+                    f"| Antrean: {len(queue)} | Query: '{q}'"
+                )
+
+            if req_count % 250 == 0:
+                save_keywords(output_file, found)
+
+            if consecutive_no_new >= max_empty_queries and len(queue) == 0:
+                break
+
+            time.sleep(delay + random.uniform(0.05, 0.2))
+
+        if consecutive_no_new >= max_empty_queries and len(queue) == 0:
+            break
+
+    save_keywords(output_file, found)
+    return found
+
+
+def main():
+    if "--gen-yml" in sys.argv:
+        write_workflow_yml()
+        return
+
+    SEED_TXT_FILE = "keywords.txt"
+    OUTPUT_PATTERN = "niche_{slug}.txt"  # Misal: niche_apple.txt, niche_bunga.txt
+    TARGET_PER_NICHE = int(os.getenv("TARGET_PER_NICHE", "10000"))
+    HL = os.getenv("HL", "en")  # Ganti "id" untuk bahasa Indonesia
+    GL = os.getenv("GL", "US")  # Ganti "ID" untuk region Indonesia
+
+    all_seeds = load_seeds_from_txt(SEED_TXT_FILE)
+    if not all_seeds:
+        print(f"Tidak ada seed ditemukan di {SEED_TXT_FILE}. Isi minimal 1 keyword dulu.")
+        return
+
+    print(f"Ditemukan {len(all_seeds)} niche di {SEED_TXT_FILE}: {', '.join(all_seeds)}")
+
+    for idx, niche in enumerate(all_seeds, start=1):
+        slug = sanitize_filename_part(niche)
+        output_file = OUTPUT_PATTERN.format(slug=slug)
+        before_count = len(load_existing_keywords(output_file))
+
+        print(f"\n--- [{idx}/{len(all_seeds)}] Proses niche: '{niche}' -> {output_file} ---")
+        combined = crawl_single_niche(
+            niche_seed=niche,
+            output_file=output_file,
+            target_total=TARGET_PER_NICHE,
+            hl=HL,
+            gl=GL,
+            delay=0.35,
+        )
+
+        print(f"Selesai niche '{niche}':")
+        print(f"  - Keyword baru : {len(combined) - before_count}")
+        print(f"  - Total di file: {len(combined)} (target: {TARGET_PER_NICHE})")
+
+
+if __name__ == "__main__":
+    main()
