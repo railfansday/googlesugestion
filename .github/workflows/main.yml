@@ -10,7 +10,7 @@ import urllib.parse
 import urllib.request
 from collections import deque
 
-WORKFLOW_YML_PATH = ".github/workflows/cari1_2_niche.yml"
+WORKFLOW_YML_PATH = ".github/workflows/main.yml"
 
 WORKFLOW_YML_CONTENT = """name: Crawl Keywords Per Niche (cari1_2)
 
