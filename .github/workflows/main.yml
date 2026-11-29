@@ -10,9 +10,9 @@ import urllib.parse
 import urllib.request
 from collections import deque
 
-WORKFLOW_YML_PATH = ".github/workflows/cari1_niche.yml"
+WORKFLOW_YML_PATH = ".github/workflows/cari1_2_niche.yml"
 
-WORKFLOW_YML_CONTENT = """name: Crawl Keywords Per Niche (cari1)
+WORKFLOW_YML_CONTENT = """name: Crawl Keywords Per Niche (cari1_2)
 
 on:
   schedule:
@@ -38,7 +38,7 @@ permissions:
 jobs:
   crawl:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 55
 
     steps:
       - name: Checkout repository
@@ -55,7 +55,7 @@ jobs:
           TARGET_PER_NICHE: ${{ github.event.inputs.target_per_niche || '10000' }}
           HL: ${{ github.event.inputs.hl || 'en' }}
           GL: ${{ github.event.inputs.gl || 'US' }}
-        run: python cari1.py
+        run: python cari1_2.py
 
       - name: Commit and push updated niche files
         run: |
@@ -267,10 +267,10 @@ def main():
         return
 
     SEED_TXT_FILE = "keywords.txt"
-    OUTPUT_PATTERN = "niche_{slug}.txt"  # Misal: niche_apple.txt, niche_bunga.txt
+    OUTPUT_PATTERN = "niche_{slug}.txt"
     TARGET_PER_NICHE = int(os.getenv("TARGET_PER_NICHE", "10000"))
-    HL = os.getenv("HL", "en")  # Ganti "id" untuk bahasa Indonesia
-    GL = os.getenv("GL", "US")  # Ganti "ID" untuk region Indonesia
+    HL = os.getenv("HL", "en")
+    GL = os.getenv("GL", "US")
 
     all_seeds = load_seeds_from_txt(SEED_TXT_FILE)
     if not all_seeds:
