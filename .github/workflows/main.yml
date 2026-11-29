@@ -1,0 +1,56 @@
+name: Crawl Keywords Per Niche
+
+on:
+  schedule:
+    - cron: "0 */6 * * *" # Jalan otomatis tiap 6 jam (UTC)
+  workflow_dispatch:
+    inputs:
+      target_per_niche:
+        description: "Target keyword per niche"
+        required: false
+        default: "10000"
+      hl:
+        description: "Bahasa (hl), contoh: en atau id"
+        required: false
+        default: "en"
+      gl:
+        description: "Region (gl), contoh: US atau ID"
+        required: false
+        default: "US"
+
+permissions:
+  contents: write
+
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Run keyword crawler per niche
+        env:
+          TARGET_PER_NICHE: ${{ github.event.inputs.target_per_niche || '10000' }}
+          HL: ${{ github.event.inputs.hl || 'en' }}
+          GL: ${{ github.event.inputs.gl || 'US' }}
+        run: python cari.py
+
+      - name: Commit and push updated niche files
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add niche_*.txt
+          if git diff --staged --quiet; then
+            echo "Tidak ada perubahan file niche_*.txt untuk di-commit."
+          else
+            git commit -m "chore: update niche keyword files [skip ci]"
+            git push
+          fi
